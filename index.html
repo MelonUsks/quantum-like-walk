@@ -29,7 +29,7 @@
       height: 100%;
       margin: 0;
       overflow: hidden;
-      background: #050b0a;
+      background: radial-gradient(ellipse at 48% 53%, #0b1a17, #071310 42%, #030807);
       color: var(--ink);
       font-family: var(--sans);
     }
@@ -50,7 +50,7 @@
     button, select, input { font: inherit; }
     button { color: inherit; }
 
-    #scene {
+    #scene, #vectorLayer {
       position: fixed;
       inset: 0;
       width: 100%;
@@ -61,7 +61,10 @@
       outline: none;
     }
 
+    #scene { z-index: 1; }
+    #vectorLayer { pointer-events: none; }
     #scene.dragging { cursor: grabbing; }
+    #scene.pickable { cursor: pointer; }
 
     .hud {
       position: fixed;
@@ -108,18 +111,45 @@
 
     .lineage-key {
       display: flex;
-      gap: 13px;
-      margin-top: 3px;
-      color: var(--dim);
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      margin-top: 9px;
+      color: var(--muted);
       font: 600 8px/1 var(--mono);
       letter-spacing: .1em;
       text-transform: uppercase;
     }
 
     .lineage-key span { display: flex; align-items: center; gap: 5px; }
-    .lineage-key i { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 1px 2px #000; }
-    .lineage-key .red i { background: #ff4038; }
-    .lineage-key .blue i { background: #388cff; }
+    .lineage-key i { width: 8px; height: 3px; }
+
+    .history-panel {
+      width: 280px;
+      max-width: calc(100vw - 36px);
+      margin-top: 9px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #081512;
+      pointer-events: auto;
+    }
+    .history-row { display: flex; align-items: center; gap: 9px; }
+    .history-row label { flex: 1; color: #c5ded7; font: 600 10px/1.3 var(--mono); }
+    .history-row output { color: var(--accent); font: 600 12px/1 var(--mono); }
+    .history-action { border: 1px solid var(--line); border-radius: 5px; background: #10251e; color: #bcebd9; padding: 5px 7px; font: 600 9px/1 var(--mono); cursor: pointer; }
+    .history-action[aria-pressed="true"] { background: var(--accent); color: #07120f; }
+    .history-panel input[type="range"] { width: 100%; height: 19px; margin-top: 9px; }
+    .history-note { margin: 8px 0 0; color: #8ba39d; font: 500 10px/1.5 var(--mono); }
+    #historyCount { color: #d6eae3; }
+    #selectionDetails { margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--line); }
+    #selectionDetails[hidden], #historyLimit[hidden] { display: none; }
+    #vertexLabel { color: #e9fff5; font: 500 10px/1.5 var(--mono); }
+    #historyVisit { flex: 1; max-width: 170px; height: 30px; }
+    #historyVisit option { background: #0b1a17; }
+    .history-scale { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: #a9c0b7; font: 500 9px/1 var(--mono); }
+    .history-scale i { flex: 1; height: 3px; background: linear-gradient(90deg, #28493d, #c4ffea); }
+    #historyLimit { color: var(--accent-2); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
     .stat {
       display: grid;
@@ -490,6 +520,7 @@
       .subhead { max-width: 230px; font-size: 10px; }
       .status-strip { gap: 12px; }
       .stat b { font-size: 15px; }
+      .history-panel { width: 235px; padding: 10px; }
       .rule-dock { top: 15px; right: 15px; width: 210px; padding: 7px; }
       .rule-dock:not([open]) { width: auto; }
       .rule-dock summary { padding: 5px 5px 7px; gap: 12px; }
@@ -510,6 +541,8 @@
 
     @media (max-width: 520px) {
       .subhead { display: none; }
+      .history-panel { position: fixed; left: 14px; right: 14px; bottom: max(75px, calc(env(safe-area-inset-bottom) + 64px)); width: auto; max-width: none; max-height: 28vh; overflow-y: auto; overscroll-behavior: contain; }
+      .history-note { font-size: 9px; line-height: 1.35; }
       .rule-dock { top: 13px; right: 13px; }
       .rule-dock[open] { width: calc(100vw - 26px); background: var(--panel-strong); }
       .rule-dock[open] + * { opacity: .15; }
@@ -524,7 +557,8 @@
   </style>
 </head>
 <body>
-  <canvas id="scene" tabindex="0" role="img" aria-label="Vectors stepping and colliding on an invisible cubic grid"></canvas>
+  <canvas id="vectorLayer" aria-hidden="true"></canvas>
+  <canvas id="scene" tabindex="0" role="img" aria-label="Cubic walk. Tap a cone tip or trail junction to inspect its history. Drag to orbit. Escape clears the selection."></canvas>
 
   <main class="hud" aria-label="Quantum cubic walk controls">
     <header class="masthead">
@@ -537,9 +571,28 @@
         <div class="stat"><b id="nodeStat">001</b><span>Nodes</span></div>
         <div class="stat"><b id="escapedStat">000</b><span>Escaped</span></div>
       </div>
-      <div class="lineage-key" aria-label="Vector lineage colors">
-        <span class="red"><i></i>Red family</span><span class="blue"><i></i>Blue family</span>
-      </div>
+      <section class="history-panel" aria-label="History colors and selection">
+        <div class="history-row">
+          <label for="splitDepth">Color split depth</label>
+          <output id="depthValue" for="splitDepth">1</output>
+          <button class="history-action" id="allDepth" type="button" aria-pressed="false" title="Follow the deepest available branching generation">All</button>
+        </div>
+        <input id="splitDepth" type="range" min="1" max="1" step="1" value="1" aria-describedby="depthHelp">
+        <p class="history-note" id="depthHelp">Deeper = more separate families.<br><span id="historyCount">One unsplit history</span> · range grows with the walk.</p>
+        <div class="lineage-key" id="familyLegend" aria-label="Current history colors"></div>
+        <p class="history-note">Tap a cone tip or trail junction to trace it. Drag to orbit.</p>
+        <div id="selectionDetails" hidden>
+          <div id="vertexLabel"></div>
+          <div class="history-row">
+            <select id="historyVisit" aria-label="Choose the tick of this vertex visit"></select>
+            <button class="history-action" id="clearHistory" type="button">Clear · Esc</button>
+          </div>
+          <div class="history-scale"><span>Dark past</span><i></i><span>Bright future</span></div>
+          <p class="history-note" id="selectionCount"></p>
+          <p class="history-note">Tap pauses. Run keeps tracing its future.</p>
+        </div>
+        <p class="history-note" id="historyLimit" hidden>History memory limit reached. Reset to start a new walk. The limit is editable in the file.</p>
+      </section>
     </header>
 
     <details class="rule-dock" id="ruleDock" open>
@@ -617,12 +670,15 @@
   <script>
     "use strict";
 
+    // Keep hot geometry loops on a local reference to the native math helpers.
+    const math = Math;
+
     // Direction names always describe the direction a signal is moving.
     // Example: "+X" means it arrived by moving in the positive X direction.
     const DIRECTION_NAMES = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
 
     /* ======================================================================
-       >>> DEFAULT WALK RULES — ALSO EDITABLE LIVE IN THE PANEL <<<
+       >>> EDIT THE WALK RULES HERE — OR LIVE IN THE PANEL <<<
 
        out:    number of new, maximally orthogonal directions
        bounce: number of arrivals selected to reverse direction
@@ -657,7 +713,7 @@
       maxSignals: 6000,        // Safety ceiling for a browser tab.
       trailTicks: 10,          // How long completed edges remain visible.
       maxTrailSegments: 7000,
-      maxFlashEvents: 700,
+      maxHistoryEdges: 500000, // Pause rather than silently discard ancestry.
       seed: 0x51f15e,          // Changes deterministic tie-breaking.
       slowestTickMs: 9800,     // Ten times slower than the original maximum.
       fastestTickMs: 95
@@ -680,43 +736,87 @@
     };
     const DIRECTION_INDEX = Object.fromEntries(DIRECTION_NAMES.map((name, index) => [name, index]));
     const TRIANGLE_RING = [[1, 0], [-.5, .8660254], [-.5, -.8660254]];
-    const LINEAGE_NAMES = ["neutral", "red", "blue"];
-    const LINEAGE_INDEX = { neutral: 0, red: 1, blue: 2 };
-    const LINEAGE = {
-      neutral: {
-        trail: "202,226,219",
-        // Four near→far depth bands; every facet color is fully opaque.
-        facets: [
-          ["#f3fff9", "#b7cec7", "#789089"],
-          ["#d3e3de", "#95aaa4", "#627770"],
-          ["#a9bbb5", "#748983", "#4a5d57"],
-          ["#7b8e88", "#526660", "#34453f"]
-        ]
-      },
-      red: {
-        trail: "255,64,56",
-        facets: [
-          ["#ff5149", "#d72720", "#911914"],
-          ["#e83c34", "#b7211b", "#781511"],
-          ["#c12e28", "#901b17", "#5d120f"],
-          ["#921f1b", "#681511", "#400d0b"]
-        ]
-      },
-      blue: {
-        trail: "56,140,255",
-        facets: [
-          ["#4f9cff", "#236bd4", "#17468e"],
-          ["#3987ec", "#1e59b3", "#133a76"],
-          ["#2b6dbf", "#19478e", "#102e5d"],
-          ["#20518e", "#143665", "#0c2341"]
-        ]
+    const DEPTH_LIGHT = [1, .88, .73, .57];
+    const FACET_LIGHT = [1, .78, .52];
+    const FIRST_COLORS = [
+      [202, 226, 219], [255, 81, 73], [79, 156, 255], [91, 237, 155],
+      [255, 197, 73], [189, 124, 255], [71, 220, 231], [255, 111, 191], [255, 145, 73]
+    ];
+    const colorCache = new Map();
+    const colorKey = rgb => rgb[0] * 65536 + rgb[1] * 256 + rgb[2];
+    const usedColorKeys = new Set(FIRST_COLORS.map(colorKey));
+    const COLOR_NUDGES = [];
+    for (let r = -1; r <= 1; r++) for (let g = -1; g <= 1; g++) for (let b = -1; b <= 1; b++) {
+      if (r || g || b) COLOR_NUDGES.push([r, g, b]);
+    }
+
+    // Colors form a display tree; the event graph below separately preserves
+    // ALL causal parents at collisions. A color is never used as a parent ID.
+    // Depth counts actual forks, not elapsed ticks. No fixed palette/depth cap.
+    function createBranch(parent) {
+      const id = state.branches.length;
+      const depth = state.branches[parent].depth + 1;
+      state.branches.push({ parent, depth, root: parent ? state.branches[parent].root : id });
+      state.maxBranchDepth = math.max(state.maxBranchDepth, depth);
+      return id;
+    }
+
+    function refreshBranchColors() {
+      if (state.allDepth) state.splitDepth = math.max(1, state.maxBranchDepth);
+      if (state.appliedDepth !== state.splitDepth) {
+        state.branchColors.length = 0;
+        state.branchColors.push(0);
+        state.appliedDepth = state.splitDepth;
       }
-    };
+      for (let id = state.branchColors.length; id < state.branches.length; id++) {
+        const branch = state.branches[id];
+        state.branchColors.push(branch.depth <= state.splitDepth ? id : state.branchColors[branch.parent]);
+      }
+    }
+
+    function historyColor(id) {
+      if (colorCache.has(id)) return colorCache.get(id);
+      let rgb = FIRST_COLORS[id];
+      if (!rgb) {
+        // Golden-angle hues keep adding new colors instead of cycling a small
+        // palette. Thousands of colors can still be hard to distinguish by eye;
+        // selecting a vertex remains exact at every depth.
+        const hue = ((id - FIRST_COLORS.length) * 137.50776405 + 26) % 360;
+        const saturation = .72 + .16 * ((id % 3) / 2);
+        const lightness = .54 + .08 * ((id % 5) / 4);
+        const a = saturation * math.min(lightness, 1 - lightness);
+        rgb = [0, 8, 4].map(n => {
+          const k = (n + hue / 30) % 12;
+          return math.round(255 * (lightness - a * math.max(-1, math.min(k - 3, 9 - k, 1))));
+        });
+        // RGB rounding can make different hues identical. Reserve each actual
+        // 24-bit color, using tiny nearby adjustments for any duplicates.
+        const original = rgb;
+        const originalKey = colorKey(rgb);
+        let key = originalKey, attempt = 0;
+        while (usedColorKeys.has(key)) {
+          attempt++;
+          if (attempt <= 52) {
+            const nudge = COLOR_NUDGES[(attempt - 1) % COLOR_NUDGES.length];
+            const radius = math.ceil(attempt / COLOR_NUDGES.length);
+            rgb = original.map((c, i) => math.max(0, math.min(255, c + nudge[i] * radius)));
+            key = colorKey(rgb);
+          } else {
+            key = (originalKey + math.imul(attempt, 0x9e3779)) & 0xffffff;
+            rgb = [key >>> 16, (key >>> 8) & 255, key & 255];
+          }
+        }
+        usedColorKeys.add(key);
+      }
+      const color = { rgb: rgb.map(c => c / 255), css: `rgb(${rgb.join(",")})` };
+      colorCache.set(id, color);
+      return color;
+    }
 
     function applyCountRule(incoming, node, tick, arrivalCount) {
       const configured = ruleConfig[arrivalCount] || { out: 0, bounce: 0 };
-      const bounceCount = Math.min(incoming.length, Math.max(0, configured.bounce | 0));
-      const newCount = Math.min(6 - bounceCount, Math.max(0, configured.out | 0));
+      const bounceCount = math.min(incoming.length, math.max(0, configured.bounce | 0));
+      const newCount = math.min(6 - bounceCount, math.max(0, configured.out | 0));
       const bounced = chooseBounces(incoming, node, tick, bounceCount);
       const created = chooseNewDirections(incoming, node, tick, newCount, new Set(bounced));
       return bounced.concat(created);
@@ -747,7 +847,7 @@
           const completesPair = chosen.some(prior => DIR[prior].opposite === name);
           return inputAlignment * 16 - (completesPair ? 1 : 0);
         };
-        const bestScore = Math.min(...candidates.map(score));
+        const bestScore = math.min(...candidates.map(score));
         const tied = candidates.filter(name => score(name) === bestScore);
         const direction = deterministicPick(tied, node, tick, 29 + chosen.length * 43);
         chosen.push(direction);
@@ -756,47 +856,50 @@
       return chosen;
     }
 
-    function assignOutputLineages(packets, outputs, node, tick, arrivalCount) {
-      // The requested founding split: its two branches become the permanent
-      // red and blue families. Direction does not determine family.
-      if (
-        tick === 0 && arrivalCount === 1 && outputs.length >= 2 &&
-        packets[0] && packets[0].lineage === "neutral"
-      ) {
-        return outputs.map((_, index) => index % 2 === 0 ? "red" : "blue");
-      }
-
+    function assignOutputBranches(packets, outputs, node, tick, arrivalCount) {
       const incoming = packets.map(packet => packet.direction);
-      const bounceCount = Math.min(incoming.length, Math.max(0, ruleConfig[arrivalCount].bounce | 0));
+      const bounceCount = math.min(incoming.length, math.max(0, ruleConfig[arrivalCount].bounce | 0));
       const bouncedDirections = new Set(chooseBounces(incoming, node, tick, bounceCount));
-      const participating = [...new Set(packets.map(packet => packet.lineage).filter(name => name !== "neutral"))];
-      const families = participating.length ? participating : ["neutral"];
+      const roots = packets.map(packet => state.branches[packet.branch].root);
+      const participating = [...new Set(roots.filter(root => root !== 0))];
+      const families = participating.length ? participating : [0];
       const assigned = new Array(outputs.length);
       const familyUse = Object.fromEntries(families.map(name => [name, 0]));
+      const packetUse = packets.map(() => 0);
 
-      // Bounces inherit the exact source family first.
+      function assign(outputIndex, packetIndex) {
+        assigned[outputIndex] = packets[packetIndex].branch;
+        packetUse[packetIndex]++;
+        if (familyUse[roots[packetIndex]] !== undefined) familyUse[roots[packetIndex]]++;
+      }
+
+      // Bounces keep their exact source's color ancestry.
       outputs.forEach((direction, outputIndex) => {
         if (bouncedDirections.has(direction)) {
-          const sources = packets.filter(packet => DIR[packet.direction].opposite === direction);
+          const sources = packets.map((_, i) => i).filter(i => DIR[packets[i].direction].opposite === direction);
           if (sources.length) {
             const index = hash4(node[0], node[1], node[2], tick + DIRECTION_INDEX[direction] * 53) % sources.length;
-            assigned[outputIndex] = sources[index].lineage;
-            if (familyUse[assigned[outputIndex]] !== undefined) familyUse[assigned[outputIndex]]++;
+            assign(outputIndex, sources[index]);
           }
         }
       });
 
-      // New vectors distribute as evenly as possible across every family that
-      // participated in the collision; the hash only resolves equal ties.
+      // Mixed collisions balance the founding families, then their finer
+      // branches. This decision never depends on the display slider.
       outputs.forEach((direction, outputIndex) => {
-        if (assigned[outputIndex]) return;
-        const leastUsed = Math.min(...families.map(name => familyUse[name]));
+        if (assigned[outputIndex] !== undefined) return;
+        const leastUsed = math.min(...families.map(name => familyUse[name]));
         const candidates = families.filter(name => familyUse[name] === leastUsed);
         const index = hash4(node[0], node[1], node[2], tick + DIRECTION_INDEX[direction] * 71 + 313) % candidates.length;
-        assigned[outputIndex] = candidates[index];
-        familyUse[assigned[outputIndex]]++;
+        const sources = packets.map((_, i) => i).filter(i => roots[i] === candidates[index]);
+        const minimum = math.min(...sources.map(i => packetUse[i]));
+        const tied = sources.filter(i => packetUse[i] === minimum);
+        const pick = hash4(node[0], node[1], node[2], tick + outputIndex * 41 + 719) % tied.length;
+        assign(outputIndex, tied[pick]);
       });
-      return assigned;
+      const uses = new Map();
+      assigned.forEach(branch => uses.set(branch, (uses.get(branch) || 0) + 1));
+      return assigned.map(parent => ({ parent, split: uses.get(parent) > 1 }));
     }
 
     function deterministicPick(items, node, tick, salt = 0) {
@@ -808,14 +911,16 @@
       let h = 2166136261 >>> 0;
       for (const n of [x, y, z, w]) {
         h ^= (n | 0) + 0x9e3779b9;
-        h = Math.imul(h, 16777619);
+        h = math.imul(h, 16777619);
         h ^= h >>> 13;
       }
       return h >>> 0;
     }
 
     const canvas = document.getElementById("scene");
-    const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+    const vectorCanvas = document.getElementById("vectorLayer");
+    const ctx = canvas.getContext("2d", { alpha: true, desynchronized: true });
+    const gpuRenderer = createGpuRenderer();
     const dom = {
       tick: document.getElementById("tickStat"),
       signals: document.getElementById("signalStat"),
@@ -832,7 +937,18 @@
       live: document.getElementById("liveStatus"),
       ruleCards: [...document.querySelectorAll(".rule")],
       ruleInputs: [...document.querySelectorAll(".rule-count")],
-      ruleReset: document.getElementById("ruleReset")
+      ruleReset: document.getElementById("ruleReset"),
+      depth: document.getElementById("splitDepth"),
+      depthValue: document.getElementById("depthValue"),
+      allDepth: document.getElementById("allDepth"),
+      historyCount: document.getElementById("historyCount"),
+      familyLegend: document.getElementById("familyLegend"),
+      selectionDetails: document.getElementById("selectionDetails"),
+      vertexLabel: document.getElementById("vertexLabel"),
+      historyVisit: document.getElementById("historyVisit"),
+      clearHistory: document.getElementById("clearHistory"),
+      selectionCount: document.getElementById("selectionCount"),
+      historyLimit: document.getElementById("historyLimit")
     };
 
     const state = {
@@ -840,7 +956,17 @@
       running: true,
       packets: [],
       trails: [],
-      flashes: [],
+      vertices: [],             // Each (grid position, tick) is a distinct event.
+      edges: [],                // Persistent directed signal connections.
+      visits: new Map(),        // All visits to each spatial grid point.
+      branches: [{ parent: 0, depth: 0, root: 0 }],
+      branchColors: [0],
+      appliedDepth: -1,
+      splitDepth: 1,
+      maxBranchDepth: 0,
+      allDepth: false,
+      selection: null,
+      historyFull: false,
       escaped: 0,
       clipped: 0,
       nodeCount: 0,
@@ -856,6 +982,9 @@
       zoom: 1,
       dragging: false,
       pointerId: null,
+      startX: 0,
+      startY: 0,
+      moved: false,
       x: 0,
       y: 0,
       lastUserMove: 0
@@ -869,6 +998,9 @@
     let backgroundGradient = null;
     let bloomGradient = null;
     const projectionScratch = new Float32Array(20);
+    const colorScratch = new Float32Array(3);
+    const pickVertices = new Set();
+    let legendKey = "";
 
     function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
     function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
@@ -879,7 +1011,160 @@
     }
     function pad(n) { return String(n).padStart(3, "0"); }
     function withinHorizon(p) {
-      return Math.abs(p[0]) + Math.abs(p[1]) + Math.abs(p[2]) <= SIMULATION.horizon;
+      return math.abs(p[0]) + math.abs(p[1]) + math.abs(p[2]) <= SIMULATION.horizon;
+    }
+
+    function recordVertex(node, tick, frontier) {
+      const key = keyOf(node);
+      if (frontier.has(key)) return frontier.get(key);
+      const vertex = { id: state.vertices.length, node, tick, incoming: [], outgoing: [] };
+      state.vertices.push(vertex);
+      frontier.set(key, vertex);
+      if (!state.visits.has(key)) state.visits.set(key, []);
+      state.visits.get(key).push(vertex.id);
+      return vertex;
+    }
+
+    function recordEdge(source, target, direction, branch) {
+      const edge = {
+        id: state.edges.length, source: source.id, target: target.id,
+        from: source.node, to: target.node, direction, branch, tick: target.tick
+      };
+      state.edges.push(edge);
+      source.outgoing.push(edge.id);
+      target.incoming.push(edge.id);
+      return edge;
+    }
+
+    function growMask(mask, size) {
+      if (mask && mask.length >= size) return mask;
+      let length = mask ? mask.length : 1024;
+      while (length < size) length *= 2;
+      const next = new Uint8Array(length);
+      if (mask) next.set(mask);
+      return next;
+    }
+
+    function rememberSegment(map, edge) {
+      // Repeated traversals share one visible line, but remain separate graph
+      // edges for exact ancestry and the visit selector. Nothing is sampled.
+      const key = keyOf(edge.from) * 6 + DIRECTION_INDEX[edge.direction];
+      const previous = map.get(key);
+      if (previous === undefined || edge.id > previous) map.set(key, edge.id);
+    }
+
+    function selectVertex(vertexId, pause = true) {
+      const vertex = state.vertices[vertexId];
+      if (!vertex) return;
+      const selection = {
+        vertexId,
+        vertexMask: growMask(null, state.vertices.length),
+        edgeMask: growMask(null, state.edges.length),
+        past: new Map(), future: new Map(), pastCount: 0, futureCount: 0,
+        visitCount: -1
+      };
+      // Traverse directions separately: an ancestor's other children and a
+      // descendant's other parents are NOT part of this vertex's history.
+      for (const mode of [1, 2]) {
+        const pending = [vertexId];
+        selection.vertexMask[vertexId] |= mode;
+        while (pending.length) {
+          const current = state.vertices[pending.pop()];
+          for (const edgeId of mode === 1 ? current.incoming : current.outgoing) {
+            const edge = state.edges[edgeId];
+            selection.edgeMask[edgeId] = mode;
+            rememberSegment(mode === 1 ? selection.past : selection.future, edge);
+            if (mode === 1) selection.pastCount++; else selection.futureCount++;
+            const adjacent = mode === 1 ? edge.source : edge.target;
+            if (!(selection.vertexMask[adjacent] & mode)) {
+              selection.vertexMask[adjacent] |= mode;
+              pending.push(adjacent);
+            }
+          }
+        }
+      }
+      state.selection = selection;
+      if (pause) {
+        state.running = false;
+        clearTimeout(tickTimer);
+        setAutoOrbit(false);
+      }
+      syncCanvasResolution();
+      updateUI();
+      requestDraw();
+      dom.live.textContent = `Selected vertex ${vertex.node.join(", ")} at tick ${vertex.tick}. Past is darker; future is brighter.`;
+    }
+
+    function extendSelectedHistory(firstNewEdge) {
+      const selection = state.selection;
+      if (!selection) return;
+      selection.vertexMask = growMask(selection.vertexMask, state.vertices.length);
+      selection.edgeMask = growMask(selection.edgeMask, state.edges.length);
+      // Only inspect this tick's new edges; no re-walking the full ancestry.
+      for (let i = firstNewEdge; i < state.edges.length; i++) {
+        const edge = state.edges[i];
+        if (!(selection.vertexMask[edge.source] & 2)) continue;
+        selection.edgeMask[i] = 2;
+        selection.vertexMask[edge.target] |= 2;
+        selection.futureCount++;
+        rememberSegment(selection.future, edge);
+      }
+    }
+
+    function clearSelectedHistory() {
+      state.selection = null;
+      syncCanvasResolution();
+      updateHistoryUI();
+      requestDraw();
+      dom.live.textContent = "History selection cleared.";
+    }
+
+    function updateHistoryUI() {
+      refreshBranchColors();
+      dom.depth.max = math.max(1, state.maxBranchDepth);
+      dom.depth.value = state.splitDepth;
+      dom.depthValue.textContent = state.allDepth ? `All · ${state.splitDepth}` : state.splitDepth;
+      dom.depth.setAttribute("aria-valuetext", `Branch depth ${state.splitDepth} of ${math.max(1, state.maxBranchDepth)}`);
+      dom.allDepth.setAttribute("aria-pressed", String(state.allDepth));
+      const families = new Set((state.packets.length ? state.packets : state.trails).map(edge => state.branchColors[edge.branch]));
+      const ids = [...families].sort((a, b) => a - b);
+      dom.historyCount.textContent = ids.length === 1 && ids[0] === 0 ? "One unsplit history" : `${ids.length.toLocaleString()} ${state.packets.length ? "live histories" : "recent histories"}`;
+      const key = ids.slice(0, 8).join(",") + ":" + ids.length;
+      if (legendKey !== key) {
+        legendKey = key;
+        dom.familyLegend.replaceChildren();
+        ids.slice(0, 8).forEach(id => {
+          const item = document.createElement("span");
+          const swatch = document.createElement("i");
+          swatch.style.background = historyColor(id).css;
+          item.append(swatch, document.createTextNode(id === 0 ? "Unsplit" : id === 1 ? "Red" : id === 2 ? "Blue" : `H${id}`));
+          dom.familyLegend.append(item);
+        });
+        if (ids.length > 8) {
+          const more = document.createElement("span");
+          more.textContent = `+${(ids.length - 8).toLocaleString()}`;
+          dom.familyLegend.append(more);
+        }
+      }
+      dom.historyLimit.hidden = !state.historyFull;
+      dom.selectionDetails.hidden = !state.selection;
+      if (!state.selection) return;
+      const selection = state.selection;
+      const vertex = state.vertices[selection.vertexId];
+      dom.vertexLabel.textContent = `Vertex (${vertex.node.join(", ")})`;
+      const visits = state.visits.get(keyOf(vertex.node));
+      if (selection.visitCount !== visits.length) {
+        dom.historyVisit.replaceChildren();
+        visits.slice().reverse().forEach(id => {
+          const option = document.createElement("option");
+          option.value = id;
+          option.textContent = `Tick ${state.vertices[id].tick}${state.vertices[id].tick < 0 ? " · seed" : ""}`;
+          dom.historyVisit.append(option);
+        });
+        selection.visitCount = visits.length;
+      }
+      dom.historyVisit.value = selection.vertexId;
+      dom.selectionCount.textContent = `${selection.pastCount.toLocaleString()} past · ${selection.futureCount.toLocaleString()} future connections${selection.futureCount ? "" : " · no future yet"}`;
     }
 
     function copyDefaultRules() {
@@ -895,8 +1180,8 @@
         if (!saved) return;
         for (let count = 1; count <= 6; count++) {
           if (!saved[count]) continue;
-          ruleConfig[count].out = Math.max(0, Math.min(6, Number(saved[count].out) | 0));
-          ruleConfig[count].bounce = Math.max(0, Math.min(count, Number(saved[count].bounce) | 0));
+          ruleConfig[count].out = math.max(0, math.min(6, Number(saved[count].out) | 0));
+          ruleConfig[count].bounce = math.max(0, math.min(count, Number(saved[count].bounce) | 0));
           if (ruleConfig[count].out + ruleConfig[count].bounce > 6) {
             ruleConfig[count].out = 6 - ruleConfig[count].bounce;
           }
@@ -914,7 +1199,7 @@
         const count = Number(input.dataset.in);
         const kind = input.dataset.kind;
         input.value = ruleConfig[count][kind];
-        input.max = kind === "bounce" ? Math.min(count, 6 - ruleConfig[count].out) : 6 - ruleConfig[count].bounce;
+        input.max = kind === "bounce" ? math.min(count, 6 - ruleConfig[count].out) : 6 - ruleConfig[count].bounce;
       }
     }
 
@@ -923,7 +1208,7 @@
       const kind = input.dataset.kind;
       const otherKind = kind === "out" ? "bounce" : "out";
       const limit = kind === "bounce" ? count : 6;
-      ruleConfig[count][kind] = Math.max(0, Math.min(limit, Number(input.value) | 0));
+      ruleConfig[count][kind] = math.max(0, math.min(limit, Number(input.value) | 0));
       if (ruleConfig[count].out + ruleConfig[count].bounce > 6) {
         ruleConfig[count][otherKind] = 6 - ruleConfig[count][kind];
       }
@@ -949,19 +1234,30 @@
       state.tick = 0;
       state.running = true;
       state.trails = [];
-      state.flashes = [];
+      state.vertices = [];
+      state.edges = [];
+      state.visits.clear();
+      state.branches = [{ parent: 0, depth: 0, root: 0 }];
+      state.branchColors = [0];
+      state.appliedDepth = -1;
+      state.maxBranchDepth = 0;
+      state.splitDepth = 1;
+      state.selection = null;
+      state.historyFull = false;
+      colorCache.clear();
+      usedColorKeys.clear();
+      FIRST_COLORS.forEach(rgb => usedColorKeys.add(colorKey(rgb)));
+      legendKey = "";
       state.escaped = 0;
       state.clipped = 0;
       state.lastRuleCounts.fill(0);
 
       const origin = [0, 0, 0];
       const arrivals = INITIAL_ARRIVALS[state.seedName] || INITIAL_ARRIVALS.single;
-      state.packets = arrivals.map(direction => ({
-        from: sub(origin, DIR[direction].v),
-        to: origin.slice(),
-        direction,
-        lineage: "neutral"
-      }));
+      const seedFrontier = new Map();
+      const sources = arrivals.map(direction => recordVertex(sub(origin, DIR[direction].v), -1, seedFrontier));
+      const target = recordVertex(origin, 0, new Map());
+      state.packets = arrivals.map((direction, i) => recordEdge(sources[i], target, direction, 0));
       state.nodeCount = 1;
       syncCanvasResolution();
       updateUI();
@@ -981,6 +1277,7 @@
     }
 
     function advanceTick() {
+      if (state.historyFull) { state.running = false; updateUI(); return; }
       if (!state.packets.length) {
         state.running = false;
         updateUI();
@@ -993,51 +1290,31 @@
         const key = keyOf(packet.to);
         if (!groups.has(key)) groups.set(key, { node: packet.to, packets: [] });
         groups.get(key).packets.push(packet);
-        state.trails.push({
-          from: packet.from,
-          to: packet.to,
-          direction: packet.direction,
-          lineage: packet.lineage,
-          born: state.tick
-        });
-      }
-
-      if (state.trails.length > SIMULATION.maxTrailSegments) {
-        state.trails.splice(0, state.trails.length - SIMULATION.maxTrailSegments);
       }
 
       const next = [];
+      let escaped = 0;
+      let clipped = 0;
       const ruleCounts = [0, 0, 0, 0, 0, 0, 0];
       for (const { node, packets } of groups.values()) {
         const incoming = packets.map(packet => packet.direction);
-        const count = Math.min(6, incoming.length);
+        const count = math.min(6, incoming.length);
         ruleCounts[count] += 1;
         const rule = COLLISION_RULES[count] || (() => []);
         const outputs = normalizeOutputs(rule({ incoming, node: node.slice(), tick: state.tick }));
-        const outputLineages = assignOutputLineages(packets, outputs, node, state.tick, count);
-
-        // Keep every real collision, but only a deterministic sample of the
-        // much more numerous 1-in branching events.
-        if (count > 1 || (hash4(node[0], node[1], node[2], state.tick) & 7) === 0) {
-          state.flashes.push({
-            node: node.slice(),
-            count,
-            born: state.tick,
-            strength: Math.min(1, .35 + count * .13)
-          });
-        }
+        const branches = assignOutputBranches(packets, outputs, node, state.tick, count);
 
         outputs.forEach((direction, outputIndex) => {
           const destination = add(node, DIR[direction].v);
           if (!withinHorizon(destination)) {
-            state.escaped += 1;
+            escaped++;
             return;
           }
           next.push({
-            from: node.slice(),
+            source: packets[0].target,
             to: destination,
             direction,
-            lineage: outputLineages[outputIndex]
+            branchInfo: branches[outputIndex]
           });
         });
       }
@@ -1050,31 +1327,49 @@
           const slot = hash4(p.to[0], p.to[1], p.to[2], state.tick + i) % (i + 1);
           if (slot < SIMULATION.maxSignals) next[slot] = p;
         }
-        state.clipped += next.length - SIMULATION.maxSignals;
+        clipped = next.length - SIMULATION.maxSignals;
         next.length = SIMULATION.maxSignals;
       }
 
+      if (state.edges.length + next.length > SIMULATION.maxHistoryEdges) {
+        state.historyFull = true;
+        state.running = false;
+        updateUI();
+        dom.live.textContent = "History memory limit reached. All recorded ancestry has been kept. Reset to start a new walk.";
+        return;
+      }
+
+      state.trails.push(...state.packets);
+      if (state.trails.length > SIMULATION.maxTrailSegments) {
+        state.trails.splice(0, state.trails.length - SIMULATION.maxTrailSegments);
+      }
+      const firstNewEdge = state.edges.length;
+      const frontier = new Map();
+      state.packets = next.map(packet => {
+        const branch = packet.branchInfo.split ? createBranch(packet.branchInfo.parent) : packet.branchInfo.parent;
+        const target = recordVertex(packet.to, state.tick + 1, frontier);
+        return recordEdge(state.vertices[packet.source], target, packet.direction, branch);
+      });
       state.tick += 1;
-      state.packets = next;
+      state.escaped += escaped;
+      state.clipped += clipped;
       state.nodeCount = groups.size;
       state.lastRuleCounts = ruleCounts;
-      state.flashes = state.flashes.filter(flash => state.tick - flash.born <= 3);
-      if (state.flashes.length > SIMULATION.maxFlashEvents) {
-        state.flashes.splice(0, state.flashes.length - SIMULATION.maxFlashEvents);
-      }
-      state.trails = state.trails.filter(trail => state.tick - trail.born <= SIMULATION.trailTicks);
+      state.trails = state.trails.filter(trail => state.tick - trail.tick <= SIMULATION.trailTicks);
+      if (!state.packets.length) state.running = false;
+      extendSelectedHistory(firstNewEdge);
       syncCanvasResolution();
       updateUI();
     }
 
     function tickDuration() {
       const t = (Number(dom.speed.value) - 1) / 99;
-      return SIMULATION.slowestTickMs * Math.pow(SIMULATION.fastestTickMs / SIMULATION.slowestTickMs, t);
+      return SIMULATION.slowestTickMs * math.pow(SIMULATION.fastestTickMs / SIMULATION.slowestTickMs, t);
     }
 
     function formatTickDuration(ms) {
       if (ms >= 1000) return `${(ms / 1000).toFixed(ms >= 3000 ? 1 : 2)}s`;
-      return `${Math.round(ms)}ms`;
+      return `${math.round(ms)}ms`;
     }
 
     function scheduleNextTick() {
@@ -1098,8 +1393,11 @@
       dom.escaped.textContent = pad(state.escaped + state.clipped);
       dom.play.textContent = state.running ? "Pause" : (state.packets.length ? "Run" : "Done");
       dom.play.setAttribute("aria-label", state.running ? "Pause simulation" : "Run simulation");
+      dom.play.disabled = state.historyFull;
+      dom.step.disabled = state.historyFull;
+      updateHistoryUI();
 
-      const highest = Math.max(...state.lastRuleCounts);
+      const highest = math.max(...state.lastRuleCounts);
       dom.ruleCards.forEach(card => {
         const active = state.lastRuleCounts[Number(card.dataset.rule)] === highest && highest > 0;
         card.classList.toggle("active", active);
@@ -1115,9 +1413,9 @@
       // Retina's 4x pixel workload is mostly invisible once the scene is dense.
       // These caps keep an M1 Mac comfortably responsive into the thousands.
       const nativeDpr = window.devicePixelRatio || 1;
-      const population = state.packets.length + state.trails.length;
+      const population = state.packets.length + state.trails.length + (state.selection ? state.selection.past.size + state.selection.future.size : 0);
       const cap = population > 6500 ? 1 : population > 2200 ? 1.25 : 1.6;
-      return Math.min(nativeDpr, cap);
+      return math.min(nativeDpr, cap);
     }
 
     function syncCanvasResolution(force = false) {
@@ -1129,17 +1427,19 @@
       viewport.width = width;
       viewport.height = height;
       viewport.dpr = dpr;
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+      canvas.width = math.round(width * dpr);
+      canvas.height = math.round(height * dpr);
+      vectorCanvas.width = canvas.width;
+      vectorCanvas.height = canvas.height;
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      backgroundGradient = ctx.createRadialGradient(width * .48, height * .5, 0, width * .48, height * .5, Math.max(width, height) * .75);
+      backgroundGradient = ctx.createRadialGradient(width * .48, height * .5, 0, width * .48, height * .5, math.max(width, height) * .75);
       backgroundGradient.addColorStop(0, "#0b1a17");
       backgroundGradient.addColorStop(.42, "#071310");
       backgroundGradient.addColorStop(1, "#030807");
-      bloomGradient = ctx.createRadialGradient(width * .48, height * .53, 0, width * .48, height * .53, Math.min(width, height) * .54);
+      bloomGradient = ctx.createRadialGradient(width * .48, height * .53, 0, width * .48, height * .53, math.min(width, height) * .54);
       bloomGradient.addColorStop(0, "rgba(58, 161, 127, .055)");
       bloomGradient.addColorStop(1, "rgba(0,0,0,0)");
     }
@@ -1147,11 +1447,11 @@
     function resize() { syncCanvasResolution(true); }
 
     function updateProjection() {
-      projection.cy = Math.cos(camera.yaw);
-      projection.sy = Math.sin(camera.yaw);
-      projection.cp = Math.cos(camera.pitch);
-      projection.sp = Math.sin(camera.pitch);
-      projection.scale = Math.min(viewport.width, viewport.height) / 31 * camera.zoom;
+      projection.cy = math.cos(camera.yaw);
+      projection.sy = math.sin(camera.yaw);
+      projection.cp = math.cos(camera.pitch);
+      projection.sp = math.sin(camera.pitch);
+      projection.scale = math.min(viewport.width, viewport.height) / 31 * camera.zoom;
       const mobile = viewport.width < 700;
       projection.centerX = viewport.width * (mobile ? .5 : .48);
       projection.centerY = viewport.height * (mobile ? .51 : .53);
@@ -1165,7 +1465,7 @@
       const z1 = x * projection.sy + z * projection.cy;
       const y1 = y * projection.cp - z1 * projection.sp;
       const z2 = y * projection.sp + z1 * projection.cp;
-      const perspective = projection.distance / Math.max(10, projection.distance + z2);
+      const perspective = projection.distance / math.max(10, projection.distance + z2);
       out[offset] = projection.centerX + x1 * projection.scale * perspective;
       out[offset + 1] = projection.centerY - y1 * projection.scale * perspective;
       out[offset + 2] = z2;
@@ -1175,59 +1475,216 @@
 
     function drawBackground() {
       const w = viewport.width, h = viewport.height;
+      if (gpuRenderer && gpuRenderer.available) { ctx.clearRect(0, 0, w, h); return; }
       ctx.fillStyle = backgroundGradient;
       ctx.fillRect(0, 0, w, h);
       ctx.fillStyle = bloomGradient;
       ctx.fillRect(0, 0, w, h);
     }
 
-    function drawBatchedTrails() {
-      if (!state.showTrails || !state.trails.length) return;
-      const stride = state.trails.length > 5800 ? 2 : 1;
-
-      for (const lineage of LINEAGE_NAMES) {
-        const path = new Path2D();
-        let segments = 0;
-        for (let i = 0; i < state.trails.length; i += stride) {
-          const trail = state.trails[i];
-          if ((trail.lineage || "neutral") !== lineage) continue;
-          projectXYZ(trail.from[0], trail.from[1], trail.from[2], projectionScratch, 0);
-          projectXYZ(trail.to[0], trail.to[1], trail.to[2], projectionScratch, 5);
-          if (!projectionScratch[4] || !projectionScratch[9]) continue;
-          path.moveTo(projectionScratch[0], projectionScratch[1]);
-          path.lineTo(projectionScratch[5], projectionScratch[6]);
-          segments++;
-        }
-        if (!segments) continue;
-        ctx.strokeStyle = `rgba(${LINEAGE[lineage].trail},.17)`;
-        ctx.lineWidth = .72;
-        ctx.lineCap = "round";
-        ctx.stroke(path);
+    // WebGL submits every color together: adding families does not add draw
+    // calls. The portable Canvas renderer remains a fallback for blocked GPUs.
+    function createGpuRenderer() {
+      let gl;
+      try {
+        gl = vectorCanvas.getContext("webgl", {
+          alpha: true, premultipliedAlpha: false, antialias: true,
+          depth: true, stencil: false, powerPreference: "high-performance"
+        });
+      } catch (_) { return null; }
+      if (!gl) return null;
+      const renderer = { gl, available: true, buffers: {} };
+      for (const name of ["trails", "shadows", "cones"]) {
+        renderer.buffers[name] = { data: new Float32Array(4096), length: 0, handle: null, capacity: 0 };
       }
+      let program, position, color, view;
+      const vertexSource = `
+        attribute vec3 a_position;
+        attribute vec3 a_color;
+        uniform vec2 u_viewport;
+        varying lowp vec3 v_color;
+        void main() {
+          vec2 p = a_position.xy / u_viewport * 2.0 - 1.0;
+          gl_Position = vec4(p.x, -p.y, clamp(a_position.z / 64.0, -0.99, 0.99), 1.0);
+          v_color = a_color;
+        }`;
+      const fragmentSource = `
+        precision mediump float;
+        varying lowp vec3 v_color;
+        void main() { gl_FragColor = vec4(v_color, 1.0); }`;
+      function setup() {
+        function compile(type, source) {
+          const shader = gl.createShader(type);
+          gl.shaderSource(shader, source);
+          gl.compileShader(shader);
+          if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+            gl.deleteShader(shader);
+            throw new Error("Shader unavailable");
+          }
+          return shader;
+        }
+        const vertex = compile(gl.VERTEX_SHADER, vertexSource);
+        const fragment = compile(gl.FRAGMENT_SHADER, fragmentSource);
+        program = gl.createProgram();
+        gl.attachShader(program, vertex);
+        gl.attachShader(program, fragment);
+        gl.linkProgram(program);
+        gl.deleteShader(vertex);
+        gl.deleteShader(fragment);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error("GPU program unavailable");
+        position = gl.getAttribLocation(program, "a_position");
+        color = gl.getAttribLocation(program, "a_color");
+        view = gl.getUniformLocation(program, "u_viewport");
+        for (const buffer of Object.values(renderer.buffers)) {
+          buffer.handle = gl.createBuffer();
+          buffer.capacity = 0;
+        }
+      }
+      try { setup(); } catch (_) { vectorCanvas.style.display = "none"; return null; }
+      renderer.flush = () => {
+        gl.viewport(0, 0, vectorCanvas.width, vectorCanvas.height);
+        gl.clearColor(0, 0, 0, 0);
+        gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.useProgram(program);
+        gl.uniform2f(view, viewport.width, viewport.height);
+        gl.disable(gl.BLEND); // Every cone facet is opaque, including history mode.
+        gl.enableVertexAttribArray(position);
+        gl.enableVertexAttribArray(color);
+        for (const name of ["trails", "shadows", "cones"]) {
+          const buffer = renderer.buffers[name];
+          if (!buffer.length) continue;
+          if (name === "cones") { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); }
+          else gl.disable(gl.DEPTH_TEST);
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer.handle);
+          if (buffer.capacity < buffer.data.byteLength) {
+            buffer.capacity = buffer.data.byteLength;
+            gl.bufferData(gl.ARRAY_BUFFER, buffer.capacity, gl.DYNAMIC_DRAW);
+          }
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, buffer.data.subarray(0, buffer.length));
+          gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 24, 0);
+          gl.vertexAttribPointer(color, 3, gl.FLOAT, false, 24, 12);
+          gl.drawArrays(gl.TRIANGLES, 0, buffer.length / 6);
+        }
+      };
+      vectorCanvas.addEventListener("webglcontextlost", event => {
+        event.preventDefault();
+        renderer.available = false;
+        vectorCanvas.style.display = "none";
+        requestDraw();
+      });
+      vectorCanvas.addEventListener("webglcontextrestored", () => {
+        try {
+          setup();
+          renderer.available = true;
+          vectorCanvas.style.display = "block";
+          requestDraw();
+        } catch (_) { /* Canvas fallback continues to work. */ }
+      });
+      return renderer;
     }
 
-    function drawBatchedFlashes() {
-      if (!state.flashes.length) return;
-      const rings = new Path2D();
-      const cores = new Path2D();
-      for (const flash of state.flashes) {
-        projectXYZ(flash.node[0], flash.node[1], flash.node[2], projectionScratch, 0);
-        if (!projectionScratch[4]) continue;
-        const age = state.tick - flash.born;
-        const life = Math.max(0, 1 - age / 2.4);
-        if (life <= 0) continue;
-        const radius = (3 + age * 7 + flash.count * .5) * projectionScratch[3];
-        rings.moveTo(projectionScratch[0] + radius, projectionScratch[1]);
-        rings.arc(projectionScratch[0], projectionScratch[1], radius, 0, Math.PI * 2);
-        const coreRadius = Math.max(.55, 1.15 * projectionScratch[3]);
-        cores.moveTo(projectionScratch[0] + coreRadius, projectionScratch[1]);
-        cores.arc(projectionScratch[0], projectionScratch[1], coreRadius, 0, Math.PI * 2);
+    function reserveGeometry(buffer, extra) {
+      const needed = buffer.length + extra;
+      if (needed <= buffer.data.length) return;
+      let size = buffer.data.length;
+      while (size < needed) size *= 2;
+      const data = new Float32Array(size);
+      data.set(buffer.data.subarray(0, buffer.length));
+      buffer.data = data;
+    }
+
+    function geometryVertex(buffer, x, y, z, r, g, b) {
+      let i = buffer.length;
+      const data = buffer.data;
+      data[i++] = x; data[i++] = y; data[i++] = z;
+      data[i++] = r; data[i++] = g; data[i++] = b;
+      buffer.length = i;
+    }
+
+    function edgeColor(edge, depthBand, trail, out) {
+      const base = historyColor(state.branchColors[edge.branch]).rgb;
+      let light = DEPTH_LIGHT[depthBand], white = 0;
+      const selection = state.selection;
+      const mode = selection ? selection.edgeMask[edge.id] : 0;
+      if (selection) {
+        const tick = state.vertices[selection.vertexId].tick;
+        if (mode === 1) {
+          const progress = math.max(0, math.min(1, (edge.tick + 1) / math.max(1, tick + 1)));
+          light *= .43 + .22 * progress;
+        } else if (mode === 2) {
+          const progress = math.max(0, math.min(1, (edge.tick - tick) / math.max(1, state.tick - tick)));
+          white = .12 + .12 * progress;
+          light *= .94 + .06 * progress;
+        } else light *= .16;
       }
-      ctx.strokeStyle = "rgba(191,255,235,.16)";
-      ctx.lineWidth = .8;
-      ctx.stroke(rings);
-      ctx.fillStyle = "rgba(231,255,248,.5)";
-      ctx.fill(cores);
+      if (trail) light *= !selection ? .28 : mode === 1 ? .84 : mode === 2 ? .96 : .62;
+      out[0] = (base[0] * (1 - white) + white) * light;
+      out[1] = (base[1] * (1 - white) + white) * light;
+      out[2] = (base[2] * (1 - white) + white) * light;
+    }
+
+    function rgbCss(rgb, factor = 1) {
+      return `rgb(${math.round(rgb[0] * factor * 255)},${math.round(rgb[1] * factor * 255)},${math.round(rgb[2] * factor * 255)})`;
+    }
+
+    function drawBatchedTrails() {
+      const gpu = gpuRenderer && gpuRenderer.available;
+      const batches = gpu ? null : new Map();
+      const selection = state.selection;
+      function addTrail(edge, highlighted) {
+        if (!highlighted && selection && selection.edgeMask[edge.id]) return;
+        projectXYZ(edge.from[0], edge.from[1], edge.from[2], projectionScratch, 0);
+        projectXYZ(edge.to[0], edge.to[1], edge.to[2], projectionScratch, 5);
+        if (!projectionScratch[4] || !projectionScratch[9]) return;
+        pickVertices.add(edge.source);
+        pickVertices.add(edge.target);
+        const mode = selection ? selection.edgeMask[edge.id] : 0;
+        const width = mode === 2 ? 1.8 : mode === 1 ? 1.25 : .75;
+        const band = math.max(0, math.min(3, math.floor((projectionScratch[2] + projectionScratch[7] + 32) / 16)));
+        edgeColor(edge, band, true, colorScratch);
+        if (gpu) {
+          const x1 = projectionScratch[0], y1 = projectionScratch[1], z1 = projectionScratch[2];
+          const x2 = projectionScratch[5], y2 = projectionScratch[6], z2 = projectionScratch[7];
+          const dx = x2 - x1, dy = y2 - y1;
+          const length = math.hypot(dx, dy);
+          if (length < .01) return;
+          const nx = -dy / length * width / 2, ny = dx / length * width / 2;
+          const buffer = gpuRenderer.buffers.trails;
+          reserveGeometry(buffer, 36);
+          const r = colorScratch[0], g = colorScratch[1], b = colorScratch[2];
+          geometryVertex(buffer, x1 + nx, y1 + ny, z1, r, g, b);
+          geometryVertex(buffer, x1 - nx, y1 - ny, z1, r, g, b);
+          geometryVertex(buffer, x2 + nx, y2 + ny, z2, r, g, b);
+          geometryVertex(buffer, x2 + nx, y2 + ny, z2, r, g, b);
+          geometryVertex(buffer, x1 - nx, y1 - ny, z1, r, g, b);
+          geometryVertex(buffer, x2 - nx, y2 - ny, z2, r, g, b);
+        } else {
+          const color = rgbCss(colorScratch);
+          const key = `${color}:${width}`;
+          let batch = batches.get(key);
+          if (!batch) { batch = { path: new Path2D(), color, width }; batches.set(key, batch); }
+          batch.path.moveTo(projectionScratch[0], projectionScratch[1]);
+          batch.path.lineTo(projectionScratch[5], projectionScratch[6]);
+        }
+      }
+      if (state.showTrails) {
+        const stride = state.trails.length > 5800 ? 2 : 1;
+        for (let i = 0; i < state.trails.length; i += stride) addTrail(state.trails[i], false);
+      }
+      // Selected ancestry is independent of the short background trail window.
+      if (selection) {
+        for (const id of selection.past.values()) addTrail(state.edges[id], true);
+        for (const id of selection.future.values()) addTrail(state.edges[id], true);
+      }
+      if (!gpu) {
+        ctx.lineCap = "round";
+        for (const batch of batches.values()) {
+          ctx.strokeStyle = batch.color;
+          ctx.lineWidth = batch.width;
+          ctx.stroke(batch.path);
+        }
+      }
     }
 
     function appendTriangle(path, tipOffset, aOffset, bOffset) {
@@ -1237,92 +1694,164 @@
       path.closePath();
     }
 
+    const CONE_VERTICES = [0, 5, 10, 0, 10, 15, 0, 15, 5];
     function drawBatchedCones() {
-      const batches = LINEAGE_NAMES.map(() => Array.from({ length: 4 }, () => ({
-        shadow: new Path2D(),
-        facets: [new Path2D(), new Path2D(), new Path2D()],
-        count: 0
-      })));
-
+      const gpu = gpuRenderer && gpuRenderer.available;
+      const batches = gpu ? null : Array.from({ length: 4 }, () => new Map());
       for (const packet of state.packets) {
         const d = DIR[packet.direction];
-        // No tweening: each tick replaces the whole state in one frame.
-        const tipX = packet.to[0];
-        const tipY = packet.to[1];
-        const tipZ = packet.to[2];
-
-        // A genuine triangular cone: three prolonged triangular facets share
-        // one forward tip and a three-point base ring perpendicular to travel.
-        const coneLength = .66;
-        const radius = .15;
-        const baseX = tipX - d.v[0] * coneLength;
-        const baseY = tipY - d.v[1] * coneLength;
-        const baseZ = tipZ - d.v[2] * coneLength;
+        const tipX = packet.to[0], tipY = packet.to[1], tipZ = packet.to[2];
+        const baseX = tipX - d.v[0] * .66;
+        const baseY = tipY - d.v[1] * .66;
+        const baseZ = tipZ - d.v[2] * .66;
         let ux = 0, uy = 0, uz = 0, vx = 0, vy = 0, vz = 0;
         if (d.axis === "X") { uy = 1; vz = 1; }
         else if (d.axis === "Y") { ux = 1; vz = 1; }
         else { ux = 1; vy = 1; }
-
         projectXYZ(tipX, tipY, tipZ, projectionScratch, 0);
-        const depthBand = Math.max(0, Math.min(3, Math.floor((projectionScratch[2] + 16) / 8)));
-        const lineageIndex = LINEAGE_INDEX[packet.lineage] ?? 0;
-        const batch = batches[lineageIndex][depthBand];
+        const depthBand = math.max(0, math.min(3, math.floor((projectionScratch[2] + 16) / 8)));
         for (let side = 0; side < 3; side++) {
-          const c = TRIANGLE_RING[side][0] * radius;
-          const s = TRIANGLE_RING[side][1] * radius;
-          projectXYZ(
-            baseX + ux * c + vx * s,
-            baseY + uy * c + vy * s,
-            baseZ + uz * c + vz * s,
-            projectionScratch,
-            5 + side * 5
-          );
+          const c = TRIANGLE_RING[side][0] * .15;
+          const s = TRIANGLE_RING[side][1] * .15;
+          projectXYZ(baseX + ux * c + vx * s, baseY + uy * c + vy * s, baseZ + uz * c + vz * s, projectionScratch, 5 + side * 5);
         }
         if (!projectionScratch[4] || !projectionScratch[9] || !projectionScratch[14] || !projectionScratch[19]) continue;
-        appendTriangle(batch.facets[0], 0, 5, 10);
-        appendTriangle(batch.facets[1], 0, 10, 15);
-        appendTriangle(batch.facets[2], 0, 15, 5);
-        appendTriangle(batch.shadow, 0, 5, 10);
-        appendTriangle(batch.shadow, 0, 10, 15);
-        appendTriangle(batch.shadow, 0, 15, 5);
-        batch.count++;
+        pickVertices.add(packet.source);
+        pickVertices.add(packet.target);
+        edgeColor(packet, depthBand, false, colorScratch);
+        if (gpu) {
+          const cones = gpuRenderer.buffers.cones, shadows = gpuRenderer.buffers.shadows;
+          reserveGeometry(cones, 54);
+          reserveGeometry(shadows, 54);
+          const dx = 1.1 + depthBand * .7, dy = 1.4 + depthBand * .8;
+          for (let i = 0; i < 9; i++) {
+            const offset = CONE_VERTICES[i];
+            const shade = FACET_LIGHT[math.floor(i / 3)];
+            geometryVertex(cones, projectionScratch[offset], projectionScratch[offset + 1], projectionScratch[offset + 2], colorScratch[0] * shade, colorScratch[1] * shade, colorScratch[2] * shade);
+            geometryVertex(shadows, projectionScratch[offset] + dx, projectionScratch[offset + 1] + dy, projectionScratch[offset + 2], .008, .016, .012);
+          }
+        } else {
+          const key = rgbCss(colorScratch);
+          let batch = batches[depthBand].get(key);
+          if (!batch) {
+            batch = { shadow: new Path2D(), facets: [new Path2D(), new Path2D(), new Path2D()], colors: FACET_LIGHT.map(shade => rgbCss(colorScratch, shade)) };
+            batches[depthBand].set(key, batch);
+          }
+          for (let side = 0; side < 3; side++) {
+            appendTriangle(batch.facets[side], 0, CONE_VERTICES[side * 3 + 1], CONE_VERTICES[side * 3 + 2]);
+            appendTriangle(batch.shadow, 0, CONE_VERTICES[side * 3 + 1], CONE_VERTICES[side * 3 + 2]);
+          }
+        }
       }
-
-      // Coarse painter's order plus four discrete shade bands makes distance
-      // readable without sorting thousands of individual vectors.
-      for (let depthBand = 3; depthBand >= 0; depthBand--) {
-        for (let lineageIndex = 0; lineageIndex < LINEAGE_NAMES.length; lineageIndex++) {
-          const batch = batches[lineageIndex][depthBand];
-          if (!batch.count) continue;
-          const lineage = LINEAGE_NAMES[lineageIndex];
-          const shades = LINEAGE[lineage].facets[depthBand];
-
-          // Solid offset silhouette. Far vectors get a longer, darker-looking
-          // separation while remaining much cheaper than Canvas shadowBlur.
-          ctx.save();
-          ctx.translate(1.1 + depthBand * .7, 1.4 + depthBand * .8);
-          ctx.fillStyle = depthBand >= 2 ? "#020404" : "#07100e";
-          ctx.fill(batch.shadow);
-          ctx.restore();
-
-          ctx.fillStyle = shades[0];
-          ctx.fill(batch.facets[0]);
-          ctx.fillStyle = shades[1];
-          ctx.fill(batch.facets[1]);
-          ctx.fillStyle = shades[2];
-          ctx.fill(batch.facets[2]);
+      if (!gpu) {
+        for (let band = 3; band >= 0; band--) {
+          for (const batch of batches[band].values()) {
+            ctx.save();
+            ctx.translate(1.1 + band * .7, 1.4 + band * .8);
+            ctx.fillStyle = "#020404";
+            ctx.fill(batch.shadow);
+            ctx.restore();
+            for (let side = 0; side < 3; side++) {
+              ctx.fillStyle = batch.colors[side];
+              ctx.fill(batch.facets[side]);
+            }
+          }
         }
       }
     }
 
+    // A screen-space index makes hovering/tapping independent of graph size.
+    const HIT_CELL = 24;
+    let hitHeads = new Int32Array(0), hitNext = new Int32Array(0), hitIds = new Uint32Array(0);
+    let hitPoints = new Float32Array(0), hitColumns = 0, hitRows = 0;
+    function rebuildHitIndex() {
+      hitColumns = math.ceil(viewport.width / HIT_CELL);
+      hitRows = math.ceil(viewport.height / HIT_CELL);
+      const cells = hitColumns * hitRows;
+      if (hitHeads.length !== cells) hitHeads = new Int32Array(cells);
+      hitHeads.fill(-1);
+      if (hitIds.length < pickVertices.size) {
+        const capacity = math.max(1024, pickVertices.size * 2);
+        hitIds = new Uint32Array(capacity);
+        hitNext = new Int32Array(capacity);
+        hitPoints = new Float32Array(capacity * 3);
+      }
+      let index = 0;
+      for (const id of pickVertices) {
+        const vertex = state.vertices[id];
+        projectXYZ(vertex.node[0], vertex.node[1], vertex.node[2], projectionScratch, 0);
+        const x = projectionScratch[0], y = projectionScratch[1];
+        if (!projectionScratch[4] || x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) continue;
+        const cell = math.floor(x / HIT_CELL) + math.floor(y / HIT_CELL) * hitColumns;
+        hitIds[index] = id;
+        hitPoints[index * 3] = x;
+        hitPoints[index * 3 + 1] = y;
+        hitPoints[index * 3 + 2] = projectionScratch[2];
+        hitNext[index] = hitHeads[cell];
+        hitHeads[cell] = index++;
+      }
+    }
+
+    function vertexAt(x, y, touch = false, coneBody = false) {
+      const radius = touch ? 19 : 11;
+      let best = -1, bestDistance = radius * radius, bestDepth = Infinity;
+      const column = math.floor(x / HIT_CELL), row = math.floor(y / HIT_CELL);
+      for (let cy = math.max(0, row - 1); cy <= math.min(hitRows - 1, row + 1); cy++) {
+        for (let cx = math.max(0, column - 1); cx <= math.min(hitColumns - 1, column + 1); cx++) {
+          for (let i = hitHeads[cx + cy * hitColumns]; i !== -1; i = hitNext[i]) {
+            const dx = x - hitPoints[i * 3], dy = y - hitPoints[i * 3 + 1];
+            const distance = dx * dx + dy * dy;
+            if (distance > radius * radius) continue;
+            const depth = hitPoints[i * 3 + 2], id = hitIds[i];
+            if (distance < bestDistance - .2 || (math.abs(distance - bestDistance) <= .2 && (depth < bestDepth - .01 || (math.abs(depth - bestDepth) <= .01 && (best < 0 || state.vertices[id].tick > state.vertices[best].tick))))) {
+              best = id; bestDistance = distance; bestDepth = depth;
+            }
+          }
+        }
+      }
+      if (best >= 0 || !coneBody) return best;
+      // Also accept a tap on a cone's body, not only on its exact tip.
+      bestDistance = touch ? 144 : 36;
+      for (const packet of state.packets) {
+        const d = DIR[packet.direction].v;
+        projectXYZ(packet.to[0], packet.to[1], packet.to[2], projectionScratch, 0);
+        projectXYZ(packet.to[0] - d[0] * .66, packet.to[1] - d[1] * .66, packet.to[2] - d[2] * .66, projectionScratch, 5);
+        if (!projectionScratch[4] || !projectionScratch[9]) continue;
+        const dx = projectionScratch[5] - projectionScratch[0], dy = projectionScratch[6] - projectionScratch[1];
+        const t = math.max(0, math.min(1, ((x - projectionScratch[0]) * dx + (y - projectionScratch[1]) * dy) / (dx * dx + dy * dy || 1)));
+        const distance = (x - projectionScratch[0] - t * dx) ** 2 + (y - projectionScratch[1] - t * dy) ** 2;
+        if (distance < bestDistance) { best = packet.target; bestDistance = distance; }
+      }
+      return best;
+    }
+
+    function drawSelectedVertex() {
+      if (!state.selection) return;
+      const vertex = state.vertices[state.selection.vertexId];
+      projectXYZ(vertex.node[0], vertex.node[1], vertex.node[2], projectionScratch, 0);
+      if (!projectionScratch[4]) return;
+      const x = projectionScratch[0], y = projectionScratch[1], r = 6;
+      ctx.beginPath();
+      ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath();
+      ctx.strokeStyle = "#e6fff4";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
     function drawScene() {
       updateProjection();
+      refreshBranchColors();
+      pickVertices.clear();
+      if (gpuRenderer && gpuRenderer.available) {
+        for (const buffer of Object.values(gpuRenderer.buffers)) buffer.length = 0;
+      }
       drawBackground();
       drawBatchedTrails();
-      drawBatchedFlashes();
       drawBatchedCones();
-
+      if (gpuRenderer && gpuRenderer.available) gpuRenderer.flush();
+      drawSelectedVertex();
       drawOrientationGlyph();
+      rebuildHitIndex();
     }
 
     function drawOrientationGlyph() {
@@ -1334,7 +1863,7 @@
         projectXYZ(v[0], v[1], v[2], projectionScratch, 5);
         const dx = projectionScratch[5] - projectionScratch[0];
         const dy = projectionScratch[6] - projectionScratch[1];
-        const length = Math.hypot(dx, dy) || 1;
+        const length = math.hypot(dx, dy) || 1;
         ctx.beginPath();
         ctx.moveTo(anchorX, anchorY);
         ctx.lineTo(anchorX + dx / length * 17, anchorY + dy / length * 17);
@@ -1344,10 +1873,6 @@
         ctx.stroke();
         ctx.globalAlpha = 1;
       }
-      ctx.beginPath();
-      ctx.arc(anchorX, anchorY, 1.4, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(220,255,244,.6)";
-      ctx.fill();
     }
 
     function requestDraw() {
@@ -1363,7 +1888,7 @@
         orbitFrame = 0;
         return;
       }
-      const delta = Math.min(50, now - orbitPrevious);
+      const delta = math.min(50, now - orbitPrevious);
       orbitPrevious = now;
       if (!camera.dragging && now - camera.lastUserMove > 900) camera.yaw += delta * .000035;
       drawScene();
@@ -1425,47 +1950,79 @@
       setAutoOrbit(!state.autoOrbit);
       dom.live.textContent = state.autoOrbit ? "Automatic orbit on." : "Automatic orbit off.";
     });
+    dom.depth.addEventListener("input", () => {
+      state.allDepth = false;
+      state.splitDepth = math.max(1, math.min(math.max(1, state.maxBranchDepth), Number(dom.depth.value) || 1));
+      updateHistoryUI();
+      requestDraw();
+    });
+    dom.allDepth.addEventListener("click", () => {
+      state.allDepth = true;
+      updateHistoryUI();
+      requestDraw();
+      dom.live.textContent = "Colors now follow every available branching generation.";
+    });
+    dom.clearHistory.addEventListener("click", clearSelectedHistory);
+    dom.historyVisit.addEventListener("change", () => selectVertex(Number(dom.historyVisit.value), false));
 
     canvas.addEventListener("pointerdown", event => {
+      if (camera.pointerId !== null || (event.button !== undefined && event.button !== 0)) return;
       camera.dragging = true;
       camera.pointerId = event.pointerId;
+      camera.startX = camera.x = event.clientX;
+      camera.startY = camera.y = event.clientY;
+      camera.moved = false;
+      camera.lastUserMove = performance.now();
+      canvas.setPointerCapture(event.pointerId);
+    });
+
+    canvas.addEventListener("pointermove", event => {
+      if (!camera.dragging) {
+        canvas.classList.toggle("pickable", vertexAt(event.clientX, event.clientY, event.pointerType === "touch") >= 0);
+        return;
+      }
+      if (event.pointerId !== camera.pointerId) return;
+      if (!camera.moved && math.hypot(event.clientX - camera.startX, event.clientY - camera.startY) < 5) return;
+      camera.moved = true;
+      canvas.classList.remove("pickable");
+      canvas.classList.add("dragging");
+      const dx = event.clientX - camera.x;
+      const dy = event.clientY - camera.y;
+      camera.yaw += dx * .006;
+      camera.pitch = math.max(-1.25, math.min(1.25, camera.pitch + dy * .005));
       camera.x = event.clientX;
       camera.y = event.clientY;
       camera.lastUserMove = performance.now();
       requestDraw();
-      canvas.setPointerCapture(event.pointerId);
-      canvas.classList.add("dragging");
-    });
-
-    canvas.addEventListener("pointermove", event => {
-      if (!camera.dragging || event.pointerId !== camera.pointerId) return;
-      const dx = event.clientX - camera.x;
-      const dy = event.clientY - camera.y;
-      camera.yaw += dx * .006;
-      camera.pitch = Math.max(-1.25, Math.min(1.25, camera.pitch + dy * .005));
-      camera.x = event.clientX;
-      camera.y = event.clientY;
-      camera.lastUserMove = performance.now();
     });
 
     function endDrag(event) {
       if (event.pointerId !== camera.pointerId) return;
+      const tap = event.type === "pointerup" && !camera.moved && math.hypot(event.clientX - camera.startX, event.clientY - camera.startY) < 5;
       camera.dragging = false;
       camera.pointerId = null;
       camera.lastUserMove = performance.now();
       canvas.classList.remove("dragging");
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+      if (tap) {
+        const id = vertexAt(event.clientX, event.clientY, event.pointerType === "touch", true);
+        if (id >= 0) selectVertex(id);
+        else if (state.selection) clearSelectedHistory();
+      }
     }
 
     canvas.addEventListener("pointerup", endDrag);
     canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("lostpointercapture", endDrag);
     canvas.addEventListener("wheel", event => {
       event.preventDefault();
-      camera.zoom = Math.max(.55, Math.min(2.5, camera.zoom * Math.exp(-event.deltaY * .001)));
+      camera.zoom = math.max(.55, math.min(2.5, camera.zoom * math.exp(-event.deltaY * .001)));
       camera.lastUserMove = performance.now();
       requestDraw();
     }, { passive: false });
 
     window.addEventListener("keydown", event => {
+      if (event.key === "Escape" && state.selection) { clearSelectedHistory(); return; }
       if (event.target.matches("select, input, button, summary")) return;
       if (event.code === "Space") {
         event.preventDefault();
