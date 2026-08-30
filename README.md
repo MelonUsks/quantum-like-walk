@@ -1,5 +1,7 @@
 Just try it online: https://melonusks.github.io/quantum-like-walk/
 
-Tap that circle in the bottom right corner, else rotations are buggy ;-)
+To see the history of the whole walk, before tapping RUN, you can tap on the vector ("arrow") in the center.
 
-I recommend setting "New Out" to 2 and everything else to 0, this way you'll see some fun empty spaces, not just vectors.
+Or any moment tap on any vector to see the history of it.
+
+P.S. Set "New Out" to 2 and everything else to 0 to see some fun empty spaces, fewer vectors.
